@@ -1,0 +1,34 @@
+# ---- Arduino build artifacts ----
+build/
+*.elf
+*.uf2
+*.bin
+*.hex
+*.map
+*.eep
+*.o
+*.a
+*.d
+
+# ---- PlatformIO ----
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# ---- Editors / IDEs ----
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Logs / temp ----
+*.log
+*.tmp
+
+# ---- Release staging (binary artifacts, not tracked) ----
+dist/
