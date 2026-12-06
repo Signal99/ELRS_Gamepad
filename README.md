@@ -8,7 +8,7 @@
 把穿越机常用的 **ELRS 接收机** 输出的 **CRSF 信号**，转换成电脑能识别的 **USB HID 游戏手柄**，
 让 [Liftoff](https://www.liftoff-game.com/) 等模拟器直接用你的遥控器飞穿越机。
 
-- 运行硬件：**Waveshare RP2040 One**（RP2040，板载 USB-A 口）
+- 运行硬件：**Waveshare RP2040 One**（RP2040，板载 USB-A 口）或者 RP2040 Zero （RP2040，板载 USB-C 口）。
 - 输入：ELRS 接收机的 CRSF 串口（420000 8N1）
 - 输出：USB HID 游戏手柄（6 轴 × 16 bit + 32 按键，最高 250 Hz 报告率）
 
