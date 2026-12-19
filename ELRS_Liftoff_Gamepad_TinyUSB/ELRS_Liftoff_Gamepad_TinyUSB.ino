@@ -11,7 +11,8 @@
  *   - USB-A 口直插电脑，枚举为 USB HID 游戏手柄，供 Liftoff 识别
  *
  * 原理：ELRS 接收机通过 CRSF 协议（420000 8N1）持续输出 RC 通道，
- *       本程序解析这些通道，映射为 USB HID 手柄的 6 轴 × 16bit + 32 按键。
+ *       本程序解析这些通道，映射为 USB HID 手柄的 6 轴 × 16bit + 32 按键
+ *       （手柄描述符另含 1 个未使用的 POV 帽）。
  *
  * 依赖库（已随本工程附带于 libraries/ 目录）：
  *   - CrsfSerial        https://github.com/CapnBry/CRServoF      (GPL-3.0)
@@ -28,6 +29,7 @@
 
 #include <CrsfSerial.h>
 #include <Joystick.h>       // arduino-pico 内置游戏手柄（TinyUSB HID）
+#include <tusb.h>           // tud_hid_ready()：非阻塞检查 HID 端点是否空闲
 
 #include <SerialUART.h>     // SerialUART 类
 #include <hardware/uart.h>  // uart0 / uart1 实例宏
@@ -59,16 +61,19 @@
 // CRSF 串口：RP2040 One 的 UART1，显式映射到 GP4(TX)/GP5(RX)
 // （arduino-pico 的 Serial2 默认引脚是 GP8/GP9，故这里用 uart1 + 指定引脚）
 SerialUART crsfPort(uart1, CRSF_TX, CRSF_RX);
-// 注意：不用全局 CrsfSerial 对象，改用指针在 setup() 里 new。
+// 注意：不用全局 CrsfSerial 对象，改用指针在 setup() 里指向静态实例。
 // 原因：CrsfSerial 的构造函数会调用 port.begin(420000)，而全局对象在 main() 之前
 // 就开始构造，那时系统时钟还没稳定，波特率会算错；且重复 begin 是随机卡死的根因。
 // 因此统一在 setup() 里构造一次，确保 begin() 只发生在时钟稳定之后。
 CrsfSerial *crsf = nullptr;
 
+// HID 报告发送间隔与端点轮询间隔（毫秒），两者必须一致
+#define HID_INTERVAL_MS 4
+
 // 覆盖 arduino-pico 内核默认的 USB HID 轮询间隔（默认 10ms = 100Hz）。
 // 要发 250Hz 报告，必须把 HID 端点 bInterval 也调到 4ms，否则报告会在端点
 // FIFO 里积压/溢出，导致主机读到错乱数值（这就是之前“数值乱”的根因）。
-int usb_hid_poll_interval = 4;  // 4ms = 250Hz
+int usb_hid_poll_interval = HID_INTERVAL_MS;  // 4ms = 250Hz
 
 #ifdef AUTO_SCAN
 // 有效通道帧计数（AUTO_SCAN 用它统计每种配置下解析出的帧数）
@@ -77,7 +82,28 @@ volatile uint32_t g_frameCount = 0;
 
 // 将 CRSF 通道值（us）按标定端点映射到手柄轴满量程
 static int crsfToAxis(int channelValue, int lowEp, int highEp) {
+  if (lowEp == highEp) {
+    return 0;  // 配置错误（端点为 0 行程）时回中，避免 map() 除零
+  }
   return (int)map(channelValue, lowEp, highEp, JOYSTICK_LOW, JOYSTICK_HIGH);
+}
+
+// 配置中的通道号是否在 CrsfSerial 支持范围内
+static bool validChannel(uint8_t channel) {
+  return (channel >= 1 && channel <= CRSF_NUM_CHANNELS);
+}
+
+// 将 axis_map[] 中的轴编号写到对应的 Joystick 方法
+static void setAxis(JoyAxis axis, int value) {
+  switch (axis) {
+    case JOY_AXIS_X:  Joystick.X(value);           break;
+    case JOY_AXIS_Y:  Joystick.Y(value);           break;
+    case JOY_AXIS_Z:  Joystick.Z(value);           break;
+    case JOY_AXIS_RX: Joystick.sliderLeft(value);  break;
+    case JOY_AXIS_RY: Joystick.sliderRight(value); break;
+    case JOY_AXIS_RZ: Joystick.Zrotate(value);     break;
+    default: break;
+  }
 }
 
 /***
@@ -89,42 +115,29 @@ void packetChannels() {
   g_frameCount++;  // 统计有效通道帧
 #endif
 
-  // ---- 主摇杆 4 通道（AETR，按通道号直通映射）----
-  // 直通：CH1→AXIS0  CH2→AXIS1  CH3→AXIS2  CH4→AXIS3（通道号与轴号一一对应，最直观）
-  // 浏览器轴位：AXIS0=X(左杆左右)  AXIS1=Y(左杆上下)
-  //            AXIS2=Z(右杆左右)  AXIS3=Rx(右杆上下)
-  // 如需 Mode 2 手感，可在 Liftoff 里按需重新绑定，这里只保证通道顺序直通。
-  // CH1 副翼 Roll     -> X 轴（AXIS0）
-  Joystick.X(crsfToAxis(crsf->getChannel(1), CHANNEL_1_LOW_EP, CHANNEL_1_HIGH_EP));
+  // 按 axis_map[] 更新手柄轴（通道、轴、行程端点在 calibration.h 中配置）
+  for (uint8_t i = 0; i < NUM_AXES; i++) {
+    const axis_config &a = axis_map[i];
+    if (!validChannel(a.channel)) {
+      continue;  // 配置错误时跳过，避免越界读取
+    }
+    setAxis(a.axis, crsfToAxis(crsf->getChannel(a.channel), a.low_ep, a.high_ep));
+  }
 
-  // CH2 升降 Pitch    -> Y 轴（AXIS1）
-  Joystick.Y(crsfToAxis(crsf->getChannel(2), CHANNEL_2_LOW_EP, CHANNEL_2_HIGH_EP));
-
-  // CH3 油门 Throttle -> Z 轴（AXIS2）
-  Joystick.Z(crsfToAxis(crsf->getChannel(3), CHANNEL_3_LOW_EP, CHANNEL_3_HIGH_EP));
-
-  // CH4 方向 Yaw      -> sliderLeft 轴（HID Rx = AXIS3）
-  Joystick.sliderLeft(crsfToAxis(crsf->getChannel(4), CHANNEL_4_LOW_EP, CHANNEL_4_HIGH_EP));
-
-  // ---- 附加轴（Aux）----
-  // CH5 Aux1 -> sliderRight（HID Ry）
-  Joystick.sliderRight(crsfToAxis(crsf->getChannel(5), CHANNEL_5_LOW_EP, CHANNEL_5_HIGH_EP));
-
-  // CH6 Aux2 -> Zrotate（HID Rz）
-  Joystick.Zrotate(crsfToAxis(crsf->getChannel(6), CHANNEL_6_LOW_EP, CHANNEL_6_HIGH_EP));
-
-  // ---- 辅助开关 -> 手柄按键 ----
-  // 多段开关可在 calibration.h 的 btn_map[] 里配置：
-  // 通道值落在 [lower_bound, upper_bound] 内时按键为按下。
-  // setButton() 的按键编号为 0~31。
+  // 辅助开关 -> 手柄按键
+  // 在 calibration.h 的 btn_map[] 中配置：通道值落在 [lower_bound, upper_bound]
+  // 内时按键按下；setButton() 的按键编号为 0~31。
   for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
-    btn_config *c = &btn_map[i];
-    int ch = crsf->getChannel(c->channel);
-    bool pressed = (ch >= c->lower_bound && ch <= c->upper_bound);
-    if (c->invert) {
+    const btn_config &c = btn_map[i];
+    if (!validChannel(c.channel)) {
+      continue;  // 配置错误时跳过，避免越界读取
+    }
+    int ch = crsf->getChannel(c.channel);
+    bool pressed = (ch >= c.lower_bound && ch <= c.upper_bound);
+    if (c.invert) {
       pressed = !pressed;
     }
-    Joystick.setButton(c->id, pressed);
+    Joystick.setButton(c.id, pressed);
   }
 
 #ifdef DEBUG_CHANNELS
@@ -144,10 +157,13 @@ void packetChannels() {
 #endif
 
   // 提交一帧 HID 报告（已 useManualSend(true)，必须手动调用）
-  // 限速到约 250Hz（4ms）；配合上面的 usb_hid_poll_interval=4 才能稳定。
+  // 限速到约 250Hz；与 HID_INTERVAL_MS / usb_hid_poll_interval 保持一致。
+  // 发送前用 tud_hid_ready() 非阻塞检查端点：Joystick.send_now() 内的 USB.HIDReady()
+  // 在主机未及时轮询时会忙等（最长 500ms），此检查避免主循环被阻塞；
+  // 端点忙时跳过本次，下一帧 CRSF 数据到达时再发送。
   static uint32_t hidLast = 0;
   uint32_t hidNow = millis();
-  if (hidNow - hidLast >= 4) {
+  if (hidNow - hidLast >= HID_INTERVAL_MS && tud_hid_ready()) {
     hidLast = hidNow;
     Joystick.send_now();
   }
@@ -312,8 +328,9 @@ void setup() {
 
   // 【关键】在 setup()（此时内核时钟已稳定）里构造 CrsfSerial，
   // 让 port.begin(420000) 只发生一次、且发生在正确时钟下。
-  // 之前的做法是全局构造 + 这里重复 begin，重复初始化可能是卡死来源，已改为单次构造。
-  crsf = new CrsfSerial(crsfPort, CRSF_BAUDRATE);
+  // 使用静态实例，避免动态内存分配（new/delete）。
+  static CrsfSerial crsfInstance(crsfPort, CRSF_BAUDRATE);
+  crsf = &crsfInstance;
 
   // 启动 USB 游戏手柄（会重新枚举 USB）
   Joystick.begin();

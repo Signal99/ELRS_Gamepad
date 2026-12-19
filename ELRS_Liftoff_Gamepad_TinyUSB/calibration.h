@@ -1,66 +1,78 @@
 #ifndef CALIBRATION_H
 #define CALIBRATION_H
 
+#include <stdint.h>
+
 /*
- * 通道校准与按键映射
- * ---------------------------------
+ * 通道校准与映射配置
+ * =================================
  * ELRS/CRSF 接收机输出的 RC 通道经 CrsfSerial 库换算后，
  * 范围约为 1000 ~ 2000 us（实际端点会因遥控器行程略有出入）。
  *
- * 下面的 LOW_EP / HIGH_EP 是各通道的“行程端点”标定值：
- *  - 默认按 CRSF 理论行程取 989 / 2011；
- *  - 若在 Liftoff 中摇杆打不满或越界，可用串口监视器观察
- *    crsf->getChannel(n) 的实际值（见 .ino 的 DEBUG_CHANNELS），把这里的端点改成实测值。
+ * 本文件集中管理全部可调参数：
+ *   - axis_map[]：主/附加轴映射（通道 -> 手柄轴）与行程端点；
+ *   - btn_map[] ：辅助开关 -> 手柄按键 的判定阈值。
+ *
+ * 若在 Liftoff 中摇杆打不满或越界，可用串口监视器观察
+ * crsf->getChannel(n) 的实际值（见 .ino 的 DEBUG_CHANNELS），把端点改成实测值。
  */
 
-#define CHANNEL_1_LOW_EP  989
-#define CHANNEL_1_HIGH_EP 2011
-
-#define CHANNEL_2_LOW_EP  989
-#define CHANNEL_2_HIGH_EP 2011
-
-#define CHANNEL_3_LOW_EP  989
-#define CHANNEL_3_HIGH_EP 2011
-
-#define CHANNEL_4_LOW_EP  989
-#define CHANNEL_4_HIGH_EP 2011
-
-#define CHANNEL_5_LOW_EP  989
-#define CHANNEL_5_HIGH_EP 2011
-
-#define CHANNEL_6_LOW_EP  989
-#define CHANNEL_6_HIGH_EP 2011
-
-#define CHANNEL_7_LOW_EP  989
-#define CHANNEL_7_HIGH_EP 2011
-
-#define CHANNEL_8_LOW_EP  989
-#define CHANNEL_8_HIGH_EP 2011
-
-// 三段开关典型位置（us）
-#define CHANNEL_AUX_SW_LOW   1000
-#define CHANNEL_AUX_SW_MID   1510
-#define CHANNEL_AUX_SW_HIGH  2011
+// 手柄轴编号（与 .ino 中 setAxis() 的映射一致）
+enum JoyAxis {
+  JOY_AXIS_X = 0,  // 左摇杆左右（页面 AXIS0）
+  JOY_AXIS_Y,      // 左摇杆上下（AXIS1）
+  JOY_AXIS_Z,      // 右摇杆左右（AXIS2）
+  JOY_AXIS_RX,     // 右摇杆上下（AXIS3，sliderLeft）
+  JOY_AXIS_RY,     // 附加轴 1（AXIS4，sliderRight）
+  JOY_AXIS_RZ,     // 附加轴 2（AXIS5，Zrotate）
+};
 
 // 手柄摇杆轴的满量程（16 位有符号）
 #define JOYSTICK_LOW  (-32767)
 #define JOYSTICK_HIGH 32767
 
-// 开关判定阈值
-#define CHANNEL_AUX_SW_LOW_MAP  LOW
-#define CHANNEL_AUX_SW_HIGH_MAP HIGH
+typedef struct axis_config {
+  uint8_t channel;  // CRSF 通道号（1~16）
+  int16_t low_ep;   // 行程下限（us）
+  int16_t high_ep;  // 行程上限（us）
+  JoyAxis axis;     // 目标手柄轴
+} axis_config;
+
+/*
+ * 通道 -> 手柄轴 映射表（默认 AETR 直通）
+ *   CH1 副翼 Roll     -> X
+ *   CH2 升降 Pitch    -> Y
+ *   CH3 油门 Throttle -> Z
+ *   CH4 方向 Yaw      -> Rx
+ *   CH5 Aux1          -> Ry
+ *   CH6 Aux2          -> Rz
+ * 改通道、轴或端点只需修改这张表。
+ */
+#define NUM_AXES 6
+const axis_config axis_map[NUM_AXES] = {
+  {1, 989, 2011, JOY_AXIS_X},   // 副翼 Roll
+  {2, 989, 2011, JOY_AXIS_Y},   // 升降 Pitch
+  {3, 989, 2011, JOY_AXIS_Z},   // 油门 Throttle
+  {4, 989, 2011, JOY_AXIS_RX},  // 方向 Yaw
+  {5, 989, 2011, JOY_AXIS_RY},  // Aux1
+  {6, 989, 2011, JOY_AXIS_RZ},  // Aux2
+};
+
+// 三段开关典型位置（us）
+#define CHANNEL_AUX_SW_MID   1510
+#define CHANNEL_AUX_SW_HIGH  2011
 
 /*
  * 按键配置结构
  * 当通道值落在 [lower_bound, upper_bound] 区间内（含边界）时，
- * 对应按键输出 HIGH（invert 为 true 时反转）。
+ * 对应按键输出按下（invert 为 true 时反转）。
  */
 typedef struct btn_config {
-  byte channel;      // CRSF 通道号（1~16）
-  byte id;           // 手柄按键编号（0~127）
-  int  lower_bound;  // 判定下限（us）
-  int  upper_bound;  // 判定上限（us）
-  bool invert;       // 是否取反
+  uint8_t channel;      // CRSF 通道号（1~16）
+  uint8_t id;           // 手柄按键编号（0~31）
+  int16_t lower_bound;  // 判定下限（us）
+  int16_t upper_bound;  // 判定上限（us）
+  bool invert;          // 是否取反
 } btn_config;
 
 /*
@@ -69,7 +81,7 @@ typedef struct btn_config {
  * 三段开关拨到 HIGH 一侧时按键按下。
  */
 #define NUM_BUTTONS 8
-btn_config btn_map[NUM_BUTTONS] = {
+const btn_config btn_map[NUM_BUTTONS] = {
   { 5,  0, CHANNEL_AUX_SW_MID, CHANNEL_AUX_SW_HIGH, false },  // Aux1 -> 按键 0
   { 6,  1, CHANNEL_AUX_SW_MID, CHANNEL_AUX_SW_HIGH, false },  // Aux2 -> 按键 1
   { 7,  2, CHANNEL_AUX_SW_MID, CHANNEL_AUX_SW_HIGH, false },  // Aux3 -> 按键 2

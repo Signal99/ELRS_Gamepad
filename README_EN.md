@@ -10,7 +10,7 @@ Turn the **CRSF output** of an **ELRS receiver** into a **USB HID gamepad**, so 
 
 - Board: **Waveshare RP2040 One** (RP2040, onboard USB-A connector)
 - Input: ELRS receiver CRSF UART (420000 8N1)
-- Output: USB HID gamepad (6 axes × 16-bit + 32 buttons, up to 250 Hz report rate)
+- Output: USB HID gamepad (6 axes × 16-bit + 32 buttons, plus one unused POV hat; up to 250 Hz report rate)
 
 > Built on the `arduino-pico` (earlephilhower) core and its built-in `Joystick` library —
 > no extra HID library required.
@@ -167,8 +167,8 @@ Default is **AETR** order, straight-through mapping:
 | CH6 | Aux2 | `Zrotate` (Rz) | AXIS5 |
 | CH5–CH12 | Aux1–Aux8 | `setButton` buttons 0–7 | buttons |
 
-> Mapping lives in `packetChannels()`; endpoint calibration and button thresholds live in
-> [`calibration.h`](ELRS_Liftoff_Gamepad_TinyUSB/calibration.h).
+> Channel→axis mapping, endpoint calibration and button thresholds are configured in
+> [`calibration.h`](ELRS_Liftoff_Gamepad_TinyUSB/calibration.h) (`axis_map[]` / `btn_map[]`).
 
 ---
 
@@ -176,7 +176,7 @@ Default is **AETR** order, straight-through mapping:
 
 **Sticks don't reach full range**
 - Uncomment `#define DEBUG_CHANNELS`, reflash, watch `CH1~CH6` on the serial monitor (115200);
-- Adjust `*_LOW_EP / *_HIGH_EP` in `calibration.h` to the measured endpoints.
+- Adjust `low_ep / high_ep` of the corresponding entry in `axis_map[]` in `calibration.h` to the measured endpoints.
 
 **LED stays off (no link)**
 - Check wiring (GP4↔RX, GP5↔TX, common GND), receiver power and binding;
@@ -199,15 +199,19 @@ Default is **AETR** order, straight-through mapping:
 These are deliberate fixes — please keep them:
 
 1. **250 Hz HID rate + endpoint polling interval**
-   `int usb_hid_poll_interval = 4;` overrides the core default of 10 ms (100 Hz). Raising only the
+   `int usb_hid_poll_interval = HID_INTERVAL_MS;` (4 ms) overrides the core default of 10 ms (100 Hz). Raising only the
    report rate would overflow the endpoint FIFO and corrupt values on the host. Both must match.
 
 2. **Single CRSF port construction in `setup()`**
-   `CrsfSerial *crsf` is constructed in `setup()` so `begin(420000)` runs after the clock is stable.
+   `CrsfSerial *crsf` points to a static instance constructed in `setup()` so `begin(420000)` runs after the clock is stable.
    Constructing globally (or calling `begin()` twice) miscalculates the baud rate / caused random hangs.
 
 3. **HID report throttling**
-   `hidNow - hidLast >= 4` caps the report rate at 250 Hz.
+   `hidNow - hidLast >= HID_INTERVAL_MS` caps the report rate at 250 Hz.
+
+4. **Non-blocking HID send**
+   Before calling `Joystick.send_now()`, `packetChannels()` checks `tud_hid_ready()`. The library's
+   `USB.HIDReady()` busy-waits (up to 500 ms) when the host is not polling; this check keeps the loop responsive.
 
 ---
 

@@ -8,9 +8,9 @@
 把穿越机常用的 **ELRS 接收机** 输出的 **CRSF 信号**，转换成电脑能识别的 **USB HID 游戏手柄**，
 让 [Liftoff](https://www.liftoff-game.com/) 等模拟器直接用你的遥控器飞穿越机。
 
-- 运行硬件：**Waveshare RP2040 One**（RP2040，板载 USB-A 口）或者 RP2040 Zero （RP2040，板载 USB-C 口）。
+- 运行硬件：**Waveshare RP2040 One**（RP2040，板载 USB-A 口）
 - 输入：ELRS 接收机的 CRSF 串口（420000 8N1）
-- 输出：USB HID 游戏手柄（6 轴 × 16 bit + 32 按键，最高 250 Hz 报告率）
+- 输出：USB HID 游戏手柄（6 轴 × 16 bit + 32 按键，另含 1 个未使用的 POV 帽，最高 250 Hz 报告率）
 
 > 本项目基于 `arduino-pico`（earlephilhower）内核与内核自带的 `Joystick` 库，无需额外的 HID 库。
 > 仓库仅包含**已在实机验证**的这一个实现（开发板：Waveshare RP2040 One）。
@@ -179,8 +179,8 @@
 | CH6 | Aux2 | `Zrotate`（Rz） | AXIS5 |
 | CH5~CH12 | Aux1~Aux8 | `setButton` 按键 0~7 | 按钮 |
 
-> 各轴在 Liftoff 里可自由重新绑定；映射代码见 `.ino` 的 `packetChannels()`。
-> 轴端点标定与按键阈值在 [`calibration.h`](ELRS_Liftoff_Gamepad_TinyUSB/calibration.h)。
+> 各轴在 Liftoff 里可自由重新绑定；通道→轴映射、行程端点与按键阈值集中配置在
+> [`calibration.h`](ELRS_Liftoff_Gamepad_TinyUSB/calibration.h) 的 `axis_map[]` / `btn_map[]`。
 
 ---
 
@@ -188,7 +188,7 @@
 
 **摇杆打不满 / 越界**
 - 取消注释 `.ino` 顶部的 `#define DEBUG_CHANNELS`，重新烧录，串口监视器（115200）观察 `CH1~CH6` 实际值；
-- 把 `calibration.h` 里对应通道的 `*_LOW_EP / *_HIGH_EP` 改成实测行程端点。
+- 把 `calibration.h` 中 `axis_map[]` 对应条目的 `low_ep / high_ep` 改成实测行程端点。
 
 **板载灯不亮（链路未建立）**
 - 检查接线：GP4↔接收机 RX、GP5↔接收机 TX、GND 共地、接收机已供电并已对频；
@@ -211,16 +211,20 @@
 本工程在调试中解决过几个隐蔽问题，**这些代码是有意为之，修改时请勿回退**：
 
 1. **HID 报告率 250 Hz + 端点轮询间隔**
-   `.ino` 中 `int usb_hid_poll_interval = 4;` 覆盖了 arduino-pico 内核默认的 10 ms（100 Hz）。
+   `.ino` 中 `int usb_hid_poll_interval = HID_INTERVAL_MS;`（4 ms）覆盖了 arduino-pico 内核默认的 10 ms（100 Hz）。
    若只把报告发送频率提到 250 Hz 而不改轮询间隔，报告会在端点 FIFO 里积压溢出，
    导致主机读到**错乱数值**。二者必须一起改。
 
 2. **CRSF 串口在 `setup()` 内单次构造**
-   `CrsfSerial *crsf` 使用指针，在 `setup()` 里 `new`。全局对象会在 `main()` 之前构造，
+   `CrsfSerial *crsf` 指向 `setup()` 内的静态实例。全局对象会在 `main()` 之前构造，
    那时系统时钟未稳定，`begin(420000)` 会算错波特率；且重复 `begin()` 是随机卡死的根因。
 
 3. **HID 报告限速**
-   `packetChannels()` 中 `hidNow - hidLast >= 4` 把报告限速到 250 Hz，与轮询间隔匹配。
+   `packetChannels()` 中 `hidNow - hidLast >= HID_INTERVAL_MS` 把报告限速到 250 Hz，与轮询间隔匹配。
+
+4. **非阻塞 HID 发送**
+   `packetChannels()` 在调用 `Joystick.send_now()` 前先用 `tud_hid_ready()` 检查 HID IN 端点；
+   该库内部的 `USB.HIDReady()` 在主机未及时轮询时会忙等（最长 500 ms），此检查避免主循环被卡住。
 
 ---
 
@@ -238,7 +242,7 @@ ELRSGamepadForGithub/
 ├── ELRS_Liftoff_Gamepad_TinyUSB/      # Arduino sketch
 │   ├── ELRS_Liftoff_Gamepad_TinyUSB.ino
 │   ├── board_rp2040_one.h             # 引脚 / LED 定义
-│   └── calibration.h                  # 通道端点与按键映射
+│   └── calibration.h                  # 通道映射 / 行程端点 / 按键配置
 └── libraries/                         # 随附的第三方库（复制到 ~/Arduino/libraries/ 使用）
     ├── CrsfSerial/                    # GPL-3.0
     ├── crc8/                          # GPL-3.0（CrsfSerial 依赖）
